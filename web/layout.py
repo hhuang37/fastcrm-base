@@ -19,6 +19,13 @@ LAYOUT_CSS = """
   --won:#16a34a; --won-light:#dcfce7; --lost:#e11d48; --lost-light:#ffe4e6;
   --warn:#d97706;
 }
+[data-theme="dark"]{
+  --bg:#0f1421; --surface:#161c2b; --surface-2:#1e2536; --border:#2b3347;
+  --text:#e6e9f2; --text-dim:#aab3c8; --text-mute:#7f89a1;
+  --accent:#7c7bf5; --accent-hover:#9a99ff; --accent-light:#272b52;
+  --won:#34d399; --won-light:#12341f; --lost:#fb7185; --lost-light:#3a1520;
+  --warn:#f59e0b;
+}
 *{box-sizing:border-box;}
 html,body{margin:0;padding:0;height:100%;background:var(--bg);color:var(--text);
   font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px;}
@@ -208,6 +215,27 @@ table.tbl tr:hover td{background:var(--surface-2);}
 @keyframes pulse{0%,100%{opacity:.35;transform:scale(.85);}50%{opacity:1;transform:scale(1.1);}}
 .callout{background:var(--accent-light);border:1px solid var(--border);border-left:4px solid var(--accent);
   color:var(--accent-hover);padding:12px 16px;border-radius:8px;margin-bottom:18px;font-size:13px;line-height:1.55;}
+
+/* theme toggle */
+.theme-toggle{font-size:14px;line-height:1;padding:6px 10px;min-width:36px;text-align:center;}
+.theme-toggle:hover{border-color:var(--accent);color:var(--accent);}
+
+/* dark theme: things that carry literal light colours */
+[data-theme="dark"] input,[data-theme="dark"] select,[data-theme="dark"] textarea{
+  background:var(--surface-2);color:var(--text);border-color:var(--border);}
+[data-theme="dark"] input::placeholder,[data-theme="dark"] textarea::placeholder{color:var(--text-mute);}
+[data-theme="dark"] .pill.new,[data-theme="dark"] .pill.in.progress,[data-theme="dark"] .pill.inprogress{background:#1e3a5f;color:#93c5fd;}
+[data-theme="dark"] .pill.contacted{background:#2c2f63;color:#a5b4fc;}
+[data-theme="dark"] .pill.nurture,[data-theme="dark"] .pill.medium{background:#3d2f10;color:#fcd34d;}
+[data-theme="dark"] .pill.unqualified,[data-theme="dark"] .pill.low,
+[data-theme="dark"] .pill.todo,[data-theme="dark"] .pill.backlog{background:#242b3b;color:#9aa5bb;}
+[data-theme="dark"] .pill.qualified,[data-theme="dark"] .pill.won,[data-theme="dark"] .pill.done{background:#12341f;color:#6ee7b7;}
+[data-theme="dark"] .pill.junk,[data-theme="dark"] .pill.lost,[data-theme="dark"] .pill.high{background:#3a1520;color:#fda4af;}
+[data-theme="dark"] .msg.system{background:#3d2f10;color:#fcd34d;}
+[data-theme="dark"] .msg code{background:rgba(255,255,255,.1);}
+[data-theme="dark"] .msg th{background:#242b3b;color:var(--text);}
+[data-theme="dark"] .login-wrap{background:linear-gradient(135deg,#0f1421 0%,#1a1f3a 100%);}
+[data-theme="dark"] .login-card{background:var(--surface);color:var(--text);box-shadow:0 20px 40px rgba(0,0,0,.5);}
 """
 
 STAGE_COLORS = {
@@ -241,6 +269,12 @@ SAMPLE_QUESTIONS = [
     "How many new leads do we have?",
 ]
 
+# Runs before first paint so a stored choice does not flash the light theme.
+THEME_INIT_JS = """
+(function(){try{var t=localStorage.getItem('crmTheme');
+  if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();
+"""
+
 
 def topbar(env: str, user_email: str | None):
     right = Div(
@@ -248,6 +282,8 @@ def topbar(env: str, user_email: str | None):
                onclick="toggleCopilot()", title="Show / hide the AI assistant") if user_email else None,
         Span(env, cls="env-pill"),
         Span(user_email or "", style="color:var(--text-mute);font-size:12px;") if user_email else None,
+        Button("🌙", id="theme-toggle", cls="btn theme-toggle", onclick="toggleTheme()",
+               title="Switch between dark and light theme", **{"aria-label": "Switch between dark and light theme"}),
         A("Logout", href="/logout", cls="btn") if user_email else None,
         cls="actions",
     )
@@ -307,6 +343,7 @@ def right_pane_chat(thread_id: str):
 def page(active: str, env: str, user_email: str, thread_id: str, *content, right_override=None):
     right = right_override if right_override is not None else right_pane_chat(thread_id)
     return (
+        Script(THEME_INIT_JS),
         Title("FastCRM"),
         Link(rel="icon", type="image/svg+xml", href="/static/favicon.svg"),
         Script(src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"),
@@ -337,6 +374,13 @@ def money(v) -> str:
 
 
 LAYOUT_JS = """
+function _themeNow(){return document.documentElement.getAttribute('data-theme')==='dark'?'dark':'light';}
+function _paintTheme(){var b=document.getElementById('theme-toggle');if(!b)return;
+  var d=_themeNow()==='dark';b.textContent=d?'\\u2600':'\\uD83C\\uDF19';
+  b.title=d?'Switch to light theme':'Switch to dark theme';b.setAttribute('aria-label',b.title);}
+function toggleTheme(){var next=_themeNow()==='dark'?'light':'dark';
+  document.documentElement.setAttribute('data-theme',next);
+  try{localStorage.setItem('crmTheme',next);}catch(e){}_paintTheme();}
 function _sync(){var app=document.querySelector('.app');if(!app)return;
   var ex=app.classList.contains('right-expanded'),col=app.classList.contains('right-collapsed');
   var eb=document.getElementById('copilot-exp-btn');if(eb){eb.innerHTML=ex?'\\u00BB':'\\u00AB';}
@@ -350,7 +394,7 @@ function toggleExpand(){var app=document.querySelector('.app');if(!app)return;
 (function(){try{var app=document.querySelector('.app');if(!app)return;
   if(localStorage.getItem('crmCollapsed')==='1')app.classList.add('right-collapsed');
   else if(localStorage.getItem('crmExpanded')==='1')app.classList.add('right-expanded');}catch(e){}})();
-document.addEventListener('DOMContentLoaded',_sync);
+document.addEventListener('DOMContentLoaded',function(){_sync();_paintTheme();});
 function fillChat(t){var el=document.getElementById('chat-input');if(el){el.value=t;el.focus();}}
 function sendMessage(ev){return streamChat(ev);}
 var _streaming=false,_thinker=null;

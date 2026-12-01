@@ -29,7 +29,7 @@ from starlette.responses import StreamingResponse, Response
 from starlette.responses import JSONResponse
 
 import db
-from web.layout import page, LAYOUT_CSS
+from web.layout import page, LAYOUT_CSS, THEME_INIT_JS
 from web import views, ai
 from web.landing import landing_page
 from web.developer import developer_page
@@ -122,7 +122,7 @@ byok.register(
 
 
 def _login_card(error: str = "", email: str = ""):
-    return Title("FastCRM — Sign in"), Style(LAYOUT_CSS), Div(
+    return Script(THEME_INIT_JS), Title("FastCRM — Sign in"), Style(LAYOUT_CSS), Div(
         Form(
             H1("FastCRM"),
             P("Sign in to your sales cockpit"),

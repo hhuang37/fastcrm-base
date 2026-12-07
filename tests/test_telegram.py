@@ -390,3 +390,17 @@ def test_manual_send_token_not_in_logs(app, monkeypatch, caplog):
     assert "test-token" not in caplog.text
     # the logger level is restored afterwards
     assert _logging.getLogger("httpx").level in (_logging.NOTSET, _logging.INFO)
+
+
+def test_missing_fields_show_dash(app):
+    """S1 c3 / S2 c1 / S3 c2: missing fields render as the em dash."""
+    web_app, c = app
+    import web.notify as notify
+    empty = {}
+    assert notify.format_task_message(empty).splitlines() == [
+        "[FastCRM] #reminder", "Task: —", "Deal: —", "Priority: —",
+        "Status: —", "Due: —", "Owner: —"]
+    assert notify.format_status_change(empty, "Todo", "Backlog").splitlines() == [
+        "[FastCRM] #status_update", "\U0001f4cb —", "Todo → Backlog", "Deal: —", "Owner: —"]
+    assert notify.format_new_task(empty).splitlines() == [
+        "[FastCRM] #new_task", "\U0001f195 —", "Priority: — · Due: —", "Deal: —", "Owner: —"]

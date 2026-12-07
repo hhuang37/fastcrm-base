@@ -34,6 +34,8 @@ def _fresh(monkeypatch, **env):
     for m in [m for m in list(sys.modules) if m in ("db", "seed", "importer", "web_app", "byok")
               or m.startswith("web") or m.startswith("byok.")]:
         del sys.modules[m]
+    import dotenv
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: None)
     import web_app
     from starlette.testclient import TestClient
     return web_app, TestClient(web_app.app, follow_redirects=False)
@@ -204,7 +206,8 @@ def test_s1_tasks_page_has_notify_column_and_button(app):
     assert page.status_code == 200
     assert "Notify" in page.text
     assert "Send to Telegram" in page.text
-    assert "/tasks/" in page.text and "/telegram" in page.text
+    assert 'hx-post="/tasks/' in page.text and '/telegram"' in page.text
+    assert 'hx-target="closest td"' in page.text and 'hx-swap="innerHTML"' in page.text
 
 
 def test_s1_send_success_returns_sent_and_exact_message(app, monkeypatch):

@@ -247,6 +247,7 @@ def test_status_change_failed_send_does_not_affect_status(app, monkeypatch):
     monkeypatch.setattr(notify, "send_telegram", lambda text: (False, "HTTP 500"))
     sent = _sync_spawn(monkeypatch)
     tid = _deal_task(web_app)
+    web_app.db.set_task_status(tid, "Todo")
     r = c.post(f"/tasks/{tid}/status", data={"status": "Done"})
     assert r.status_code == 200
     assert web_app.db.one("SELECT status FROM tasks WHERE id=?", (tid,))["status"] == "Done"
@@ -256,3 +257,115 @@ def test_status_change_failed_send_does_not_affect_status(app, monkeypatch):
 def test_status_change_requires_auth(monkeypatch):
     _, c = _fresh(monkeypatch, TELEGRAM_BOT_TOKEN="t", TELEGRAM_CHAT_ID="1")
     assert c.post("/tasks/1/status", data={"status": "Done"}).status_code == 401
+
+
+# --- S3: automatic new-task push --------------------------------------------
+
+def _first_deal_with_owner(web_app):
+    d = web_app.db.one("SELECT id, owner_id FROM deals WHERE owner_id IS NOT NULL ORDER BY id LIMIT 1")
+    assert d, "seed data has no owned deals"
+    return d
+
+
+def _new_task_row(web_app, title):
+    return web_app.db.one("SELECT * FROM tasks WHERE title=? ORDER BY id DESC LIMIT 1", (title,))
+
+
+def test_new_task_form_has_date_input(app):
+    web_app, c = app
+    d = _first_deal_with_owner(web_app)
+    html = c.get(f"/deals/{d['id']}").text
+    assert 'type="date"' in html and 'name="due_date"' in html
+
+
+def test_new_task_pushes_message(app, monkeypatch):
+    web_app, c = app
+    sent = _sync_spawn(monkeypatch)
+    d = _first_deal_with_owner(web_app)
+    r = c.post(f"/deals/{d['id']}/task",
+               data={"title": "Notify test task", "priority": "High", "due_date": "2026-12-24"})
+    assert r.status_code == 200
+    t = _new_task_row(web_app, "Notify test task")
+    assert t and t["due_date"] == "2026-12-24" and t["status"] == "Todo"
+    assert len(sent) == 1
+    lines = sent[0].splitlines()
+    assert lines[0] == "[FastCRM] #new_task"
+    assert len(lines) == 5
+    assert lines[1].startswith("\U0001f195 ")
+    assert lines[2] == "Priority: High · Due: 2026-12-24"
+    assert lines[3].startswith("Deal: ")
+    assert lines[4].startswith("Owner: ")
+    assert "test-token" not in sent[0]
+
+
+def test_new_task_owner_is_deal_owner(app, monkeypatch):
+    web_app, c = app
+    _sync_spawn(monkeypatch)
+    d = _first_deal_with_owner(web_app)
+    c.post(f"/deals/{d['id']}/task", data={"title": "Owner test task", "priority": "Medium"})
+    t = _new_task_row(web_app, "Owner test task")
+    assert t["assignee_id"] == d["owner_id"]
+
+
+def test_new_task_owner_falls_back_to_first_user(app, monkeypatch):
+    web_app, c = app
+    _sync_spawn(monkeypatch)
+    d = web_app.db.one("SELECT id FROM deals ORDER BY id LIMIT 1")
+    with web_app.db.cursor() as conn:
+        conn.execute("UPDATE deals SET owner_id=NULL WHERE id=?", (d["id"],))
+    first_user = web_app.db.one("SELECT id FROM users ORDER BY id LIMIT 1")["id"]
+    c.post(f"/deals/{d['id']}/task", data={"title": "Fallback test task", "priority": "Medium"})
+    t = _new_task_row(web_app, "Fallback test task")
+    assert t["assignee_id"] == first_user
+
+
+def test_new_task_invalid_due_date_saved_empty(app, monkeypatch):
+    web_app, c = app
+    _sync_spawn(monkeypatch)
+    d = _first_deal_with_owner(web_app)
+    c.post(f"/deals/{d['id']}/task",
+           data={"title": "Bad date task", "priority": "Medium", "due_date": "24/12/2026"})
+    t = _new_task_row(web_app, "Bad date task")
+    assert t and (t["due_date"] in (None, ""))
+
+    html = c.get(f"/deals/{d['id']}").text
+    assert "Bad date task" in html
+
+
+def test_new_task_unconfigured_still_created_no_push(app, monkeypatch):
+    web_app, c = app
+    import web.notify as notify
+    monkeypatch.setattr(notify, "spawn", _no_call)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    d = _first_deal_with_owner(web_app)
+    r = c.post(f"/deals/{d['id']}/task", data={"title": "Unconfigured task", "priority": "Medium"})
+    assert r.status_code == 200
+    assert _new_task_row(web_app, "Unconfigured task")
+
+
+def test_new_task_failed_send_still_created(app, monkeypatch):
+    web_app, c = app
+    import web.notify as notify
+    monkeypatch.setattr(notify, "send_telegram", lambda text: (False, "timeout"))
+    _sync_spawn(monkeypatch)
+    d = _first_deal_with_owner(web_app)
+    r = c.post(f"/deals/{d['id']}/task", data={"title": "Fail send task", "priority": "Medium"})
+    assert r.status_code == 200
+    assert _new_task_row(web_app, "Fail send task")
+
+
+def test_new_task_blank_title_creates_and_sends_nothing(app, monkeypatch):
+    web_app, c = app
+    sent = _sync_spawn(monkeypatch)
+    d = _first_deal_with_owner(web_app)
+    before = web_app.db.scalar("SELECT COUNT(*) FROM tasks")
+    r = c.post(f"/deals/{d['id']}/task", data={"title": "   ", "priority": "Medium"})
+    assert r.status_code == 200
+    assert web_app.db.scalar("SELECT COUNT(*) FROM tasks") == before
+    assert not sent
+
+
+def test_new_task_requires_auth(monkeypatch):
+    _, c = _fresh(monkeypatch, TELEGRAM_BOT_TOKEN="t", TELEGRAM_CHAT_ID="1")
+    assert c.post("/deals/1/task", data={"title": "x"}).status_code == 401

@@ -438,14 +438,31 @@ def update_deal(deal_id: int, deal_value=None, next_step=None, expected_close=No
 
 
 def add_task(ref_type: str, ref_id: int, title: str, priority="Medium", due_date=None):
+    """Create a task; the owner is the deal's owner, falling back to the
+    first user. Returns the new task id (or None)."""
+    if due_date is not None and not _valid_due_date(due_date):
+        due_date = None
     with cursor() as conn:
-        owner = conn.execute("SELECT id FROM users LIMIT 1").fetchone()
-        conn.execute(
+        owner = None
+        if ref_type == "deal":
+            row = conn.execute("SELECT owner_id FROM deals WHERE id=?", (ref_id,)).fetchone()
+            owner = row[0] if row and row[0] else None
+        if owner is None:
+            row = conn.execute("SELECT id FROM users ORDER BY id LIMIT 1").fetchone()
+            owner = row[0] if row else None
+        cur = conn.execute(
             "INSERT INTO tasks(title,priority,status,due_date,assignee_id,ref_type,ref_id,description,created) "
             "VALUES (?,?,?,?,?,?,?,?,datetime('now'))",
             (title, priority if priority in TASK_PRIORITIES else "Medium", "Todo",
-             due_date, owner[0] if owner else None, ref_type, ref_id, ""))
+             due_date, owner, ref_type, ref_id, ""))
+        new_id = cur.lastrowid
     log_activity(ref_type, ref_id, "task", f"Task added: <strong>{title}</strong>.")
+    return new_id
+
+
+def _valid_due_date(value) -> bool:
+    import re
+    return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(value or "")))
 
 
 def set_task_status(task_id: int, status: str):

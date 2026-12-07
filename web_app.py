@@ -246,9 +246,13 @@ def post(session, deal_id: int, body: str = ""):
 
 
 @rt("/deals/{deal_id}/task")
-def post(session, deal_id: int, title: str = "", priority: str = "Medium"):
+def post(session, deal_id: int, title: str = "", priority: str = "Medium", due_date: str = ""):
     if title.strip():
-        db.add_task("deal", deal_id, title.strip(), priority)
+        tid = db.add_task("deal", deal_id, title.strip(), priority, due_date or None)
+        if tid:
+            row = _task_row(tid)
+            if row:
+                notify.push_new_task(row)
     return _frag(session, deal_id)
 
 

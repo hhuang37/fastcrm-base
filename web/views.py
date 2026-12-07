@@ -214,6 +214,7 @@ def deal_main(deal_id: int):
                      Tbody(*task_rows or [Tr(Td("No tasks yet.", colspan="4"))]), cls="tbl")
     add_task = Form(Input(name="title", placeholder="New task…", required=True, style="flex:1;"),
                     Select(*[Option(p, value=p) for p in db.TASK_PRIORITIES], name="priority"),
+                    Input(type="date", name="due_date", title="Due date"),
                     Button("Add", cls="btn sm primary", type="submit"),
                     **{"hx-post": f"/deals/{deal_id}/task", "hx-target": "#deal-main", "hx-swap": "innerHTML"},
                     cls="inline-form", style="margin-top:10px;")
@@ -432,13 +433,16 @@ def tasks_list(status: str = "Open"):
             {clause} ORDER BY (t.status IN ('Done','Canceled')), t.due_date LIMIT 200""",
         params)
     tbl = Table(
-        Thead(Tr(Th("Task"), Th("Deal"), Th("Priority"), Th("Status"), Th("Due"), Th("Owner"))),
+        Thead(Tr(Th("Task"), Th("Deal"), Th("Priority"), Th("Status"), Th("Due"), Th("Owner"), Th("Notify"))),
         Tbody(*[Tr(
             Td(t["title"]),
             Td(A(t["org"], href=f"/deals/{t['deal_id']}") if t["deal_id"] else "—"),
             Td(_pill(t["priority"])), Td(_pill(t["status"])),
             Td(t["due_date"] or "—"), Td(t["owner"] or "—"),
-        ) for t in tasks] or [Tr(Td("No tasks.", colspan="6"))]), cls="tbl")
+            Td(Button("Send to Telegram", cls="btn mini-btn",
+                      **{"hx-post": f"/tasks/{t['id']}/telegram",
+                         "hx-target": "closest td", "hx-swap": "innerHTML"})),
+        ) for t in tasks] or [Tr(Td("No tasks.", colspan="7"))]), cls="tbl")
     return _title("Tasks", f"{len(tasks)} shown"), seg, Div(tbl, cls="card")
 
 

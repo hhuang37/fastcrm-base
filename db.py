@@ -437,25 +437,15 @@ def update_deal(deal_id: int, deal_value=None, next_step=None, expected_close=No
         conn.execute(f"UPDATE deals SET {', '.join(sets)} WHERE id=?", tuple(params))
 
 
-def add_task(ref_type: str, ref_id: int, title: str, priority="Medium", due_date=None, owner_id=None):
-    from datetime import datetime
-    if due_date:
-        try:
-            datetime.strptime(str(due_date), "%Y-%m-%d")
-        except ValueError:
-            due_date = None
+def add_task(ref_type: str, ref_id: int, title: str, priority="Medium", due_date=None):
     with cursor() as conn:
-        if owner_id is None:
-            owner = conn.execute("SELECT id FROM users LIMIT 1").fetchone()
-            owner_id = owner[0] if owner else None
-        cur = conn.execute(
+        owner = conn.execute("SELECT id FROM users LIMIT 1").fetchone()
+        conn.execute(
             "INSERT INTO tasks(title,priority,status,due_date,assignee_id,ref_type,ref_id,description,created) "
             "VALUES (?,?,?,?,?,?,?,?,datetime('now'))",
             (title, priority if priority in TASK_PRIORITIES else "Medium", "Todo",
-             due_date, owner_id, ref_type, ref_id, ""))
-        new_id = cur.lastrowid
+             due_date, owner[0] if owner else None, ref_type, ref_id, ""))
     log_activity(ref_type, ref_id, "task", f"Task added: <strong>{title}</strong>.")
-    return new_id
 
 
 def set_task_status(task_id: int, status: str):

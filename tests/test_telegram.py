@@ -61,7 +61,12 @@ def _sync_spawn(monkeypatch):
     """Make the background send synchronous and observable."""
     import web.notify as notify
     sent = []
-    monkeypatch.setattr(notify, "spawn", lambda text: sent.append(notify._deliver(text)))
+
+    def _sync(text):
+        sent.append(text)
+        notify._deliver(text)
+
+    monkeypatch.setattr(notify, "spawn", _sync)
     return sent
 
 
@@ -159,3 +164,95 @@ def test_unconfigured_route_makes_no_request_and_page_fine(app, monkeypatch):
     r = c.post(f"/tasks/{tid}/telegram")
     assert r.status_code == 200 and "⚠️ Telegram not configured" in r.text
     assert c.get("/tasks?status=All").status_code == 200
+
+# --- S2: automatic status change push ---------------------------------------
+
+def _deal_task(web_app):
+    t = web_app.db.one(
+        "SELECT id FROM tasks WHERE ref_type='deal' ORDER BY id LIMIT 1")
+    assert t, "seed data has no deal tasks"
+    return t["id"]
+
+
+def test_status_change_pushes_message(app, monkeypatch):
+    web_app, c = app
+    sent = _sync_spawn(monkeypatch)
+    tid = _deal_task(web_app)
+    web_app.db.set_task_status(tid, "Todo")
+    old = web_app.db.one("SELECT status FROM tasks WHERE id=?", (tid,))["status"]
+    r = c.post(f"/tasks/{tid}/status", data={"status": "In Progress"})
+    assert r.status_code == 200
+    row = web_app.db.one("SELECT status FROM tasks WHERE id=?", (tid,))
+    assert row["status"] == "In Progress"
+    assert len(sent) == 1
+    lines = sent[0].splitlines()
+    assert lines[0] == "[FastCRM] #status_update"
+    assert len(lines) == 5
+    assert lines[1].startswith("\U0001f504 ")
+    assert lines[2] == f"{old} → In Progress"
+    assert lines[3].startswith("Deal: ")
+    assert lines[4].startswith("Owner: ")
+    assert "test-token" not in sent[0]
+
+
+def test_status_change_emoji_per_status(app, monkeypatch):
+    web_app, c = app
+    import web.notify as notify
+    t = {"title": "T", "org": "O", "owner": "U"}
+    assert notify.format_status_change(t, "Todo", "Done").splitlines()[1].startswith("\u2705 ")
+    assert notify.format_status_change(t, "Todo", "Canceled").splitlines()[1].startswith("\u274c ")
+    assert notify.format_status_change(t, "Todo", "Backlog").splitlines()[1].startswith("\U0001f4cb ")
+    assert notify.format_status_change(t, "Todo", "In Progress").splitlines()[1].startswith("\U0001f504 ")
+
+
+def test_status_change_no_push_when_unchanged(app, monkeypatch):
+    web_app, c = app
+    import web.notify as notify
+    monkeypatch.setattr(notify, "spawn", _no_call)
+    tid = _deal_task(web_app)
+    old = web_app.db.one("SELECT status FROM tasks WHERE id=?", (tid,))["status"]
+    r = c.post(f"/tasks/{tid}/status", data={"status": old})
+    assert r.status_code == 200
+    assert web_app.db.one("SELECT status FROM tasks WHERE id=?", (tid,))["status"] == old
+
+
+def test_status_change_no_push_when_invalid_status(app, monkeypatch):
+    web_app, c = app
+    import web.notify as notify
+    monkeypatch.setattr(notify, "spawn", _no_call)
+    tid = _deal_task(web_app)
+    old = web_app.db.one("SELECT status FROM tasks WHERE id=?", (tid,))["status"]
+    r = c.post(f"/tasks/{tid}/status", data={"status": "Bogus"})
+    assert r.status_code == 200
+    assert web_app.db.one("SELECT status FROM tasks WHERE id=?", (tid,))["status"] == old
+
+
+def test_status_change_unconfigured_no_thread(app, monkeypatch):
+    web_app, c = app
+    import web.notify as notify
+    monkeypatch.setattr(notify, "spawn", _no_call)
+    monkeypatch.setattr(notify, "send_telegram", _no_call)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    tid = _deal_task(web_app)
+    web_app.db.set_task_status(tid, "Todo")
+    r = c.post(f"/tasks/{tid}/status", data={"status": "In Progress"})
+    assert r.status_code == 200
+    assert web_app.db.one("SELECT status FROM tasks WHERE id=?", (tid,))["status"] == "In Progress"
+
+
+def test_status_change_failed_send_does_not_affect_status(app, monkeypatch):
+    web_app, c = app
+    import web.notify as notify
+    monkeypatch.setattr(notify, "send_telegram", lambda text: (False, "HTTP 500"))
+    sent = _sync_spawn(monkeypatch)
+    tid = _deal_task(web_app)
+    r = c.post(f"/tasks/{tid}/status", data={"status": "Done"})
+    assert r.status_code == 200
+    assert web_app.db.one("SELECT status FROM tasks WHERE id=?", (tid,))["status"] == "Done"
+    assert len(sent) == 1
+
+
+def test_status_change_requires_auth(monkeypatch):
+    _, c = _fresh(monkeypatch, TELEGRAM_BOT_TOKEN="t", TELEGRAM_CHAT_ID="1")
+    assert c.post("/tasks/1/status", data={"status": "Done"}).status_code == 401

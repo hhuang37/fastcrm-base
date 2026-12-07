@@ -286,8 +286,13 @@ def post(session, task_id: int):
 
 @rt("/tasks/{task_id}/status")
 def post(session, task_id: int, status: str = ""):
-    t = db.one("SELECT ref_type, ref_id FROM tasks WHERE id=?", (task_id,))
+    t = db.one("SELECT ref_type, ref_id, status FROM tasks WHERE id=?", (task_id,))
+    old_status = t["status"] if t else None
     db.set_task_status(task_id, status)
+    if t and status in db.TASK_STATUSES and status != old_status:
+        row = _task_row(task_id)
+        if row:
+            notify.push_status_change(row, old_status, status)
     if t and t["ref_type"] == "deal":
         return _frag(session, t["ref_id"])
     return Response("ok")

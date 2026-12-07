@@ -1,0 +1,190 @@
+"""Telegram notification tests (Stories S1-S3). All network access is
+mocked: httpx.post in web.notify is monkeypatched and never hits
+api.telegram.org. The background sender is replaced with a synchronous
+call via web.notify._notify_bg."""
+from __future__ import annotations
+
+import importlib
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+
+class _FakeResponse:
+    def __init__(self, status_code=200):
+        self.status_code = status_code
+
+
+def _fresh(monkeypatch, **env):
+    tmp = Path(tempfile.mkdtemp())
+    monkeypatch.setenv("FASTCRM_DB", str(tmp / "crm.sqlite"))
+    monkeypatch.setenv("FASTSME_AUTH_DB", str(tmp / "accounts.sqlite"))
+    monkeypatch.setenv("BYOK_DB", str(tmp / "byok.sqlite"))
+    monkeypatch.setenv("FASTCRM_SECRET", "test-secret")
+    for k in ("DEMO_MODE", "ALLOW_SIGNUP", "ALLOWED_EMAILS", "ALLOWED_DOMAINS",
+              "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    for m in [m for m in list(sys.modules) if m in ("db", "seed", "importer", "web_app", "byok")
+              or m.startswith("web") or m.startswith("byok.")]:
+        del sys.modules[m]
+    import web_app
+    from starlette.testclient import TestClient
+    return web_app, TestClient(web_app.app, follow_redirects=False)
+
+
+def _login(c):
+    r = c.post("/login", data={"email": "admin@fastcrm.example", "password": "FastCRM2026$"})
+    assert r.status_code in (200, 303)
+
+
+@pytest.fixture()
+def app(monkeypatch):
+    return _fresh(monkeypatch, TELEGRAM_BOT_TOKEN="test-token", TELEGRAM_CHAT_ID="test-chat")
+
+
+@pytest.fixture()
+def sync_notify(monkeypatch):
+    """Run background sends synchronously and capture the delivered text."""
+    sent = []
+    from web import notify
+    monkeypatch.setattr(notify, "_notify_bg", lambda fn: fn())
+    real_deliver = notify._deliver
+
+    def capture(text):
+        sent.append(text)
+        return real_deliver(text)
+    monkeypatch.setattr(notify, "_deliver", capture)
+    return sent
+
+
+def _mock_post(monkeypatch, response=None, raises=None):
+    from web import notify
+    calls = []
+
+    def fake_post(url, **kwargs):
+        calls.append((url, kwargs))
+        if raises:
+            raise raises
+        return response if response is not None else _FakeResponse(200)
+    monkeypatch.setattr(notify.httpx, "post", fake_post)
+    return calls
+
+
+def _first_task_id(c):
+    import db
+    t = db.one("SELECT id FROM tasks ORDER BY id LIMIT 1")
+    if not t:
+        db.add_task("deal", 0, "Follow up with Example Org", "High", "2026-01-05")
+        t = db.one("SELECT id FROM tasks ORDER BY id LIMIT 1")
+    assert t, "a task must exist in the test database"
+    return t["id"]
+
+
+def _clear_task_optional_fields():
+    import db
+    with db.cursor() as conn:
+        conn.execute("UPDATE tasks SET due_date=NULL, assignee_id=NULL")
+
+
+# ---------- S1: manual send from the task list -------------------------------
+
+def test_s1_tasks_page_has_notify_column_and_button(app):
+    _, c = app
+    _login(c)
+    _first_task_id(c)
+    page = c.get("/tasks")
+    assert page.status_code == 200
+    assert "Notify" in page.text
+    assert "Send to Telegram" in page.text
+    assert "/tasks/" in page.text and "/telegram" in page.text
+
+
+def test_s1_send_success_returns_sent_and_exact_message(app, monkeypatch):
+    web_app, c = app
+    _login(c)
+    task_id = _first_task_id(c)
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    r = c.post(f"/tasks/{task_id}/telegram")
+    assert r.status_code == 200 and r.text == "✅ Sent"
+    assert len(calls) == 1
+    url, kwargs = calls[0]
+    assert url == "https://api.telegram.org/bottest-token/sendMessage"
+    assert kwargs["data"]["chat_id"] == "test-chat"
+    assert "parse_mode" not in kwargs["data"]
+    text = kwargs["data"]["text"]
+    lines = text.splitlines()
+    assert len(lines) == 7
+    assert lines[0] == "[FastCRM] #reminder"
+    assert lines[1].startswith("Task: ")
+    assert lines[2].startswith("Deal: ")
+    assert lines[3].startswith("Priority: ")
+    assert lines[4].startswith("Status: ")
+    assert lines[5].startswith("Due: ")
+    assert lines[6].startswith("Owner: ")
+    assert "test-token" not in text
+
+
+def test_s1_missing_fields_show_dash(app, monkeypatch):
+    web_app, c = app
+    _login(c)
+    _first_task_id(c)
+    _clear_task_optional_fields()
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    task_id = _first_task_id(c)
+    r = c.post(f"/tasks/{task_id}/telegram")
+    assert r.text == "✅ Sent"
+    text = calls[0][1]["data"]["text"]
+    lines = text.splitlines()
+    assert lines[5] == "Due: —"
+    assert lines[6] == "Owner: —"
+
+
+def test_s1_unconfigured_shows_warning_and_makes_no_request(monkeypatch):
+    web_app, c = _fresh(monkeypatch)
+    _login(c)
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    task_id = _first_task_id(c)
+    r = c.post(f"/tasks/{task_id}/telegram")
+    assert r.status_code == 200 and r.text == "⚠️ Telegram not configured"
+    assert calls == []
+
+
+def test_s1_send_failure_shows_reason(app, monkeypatch):
+    web_app, c = app
+    _login(c)
+    _mock_post(monkeypatch, response=_FakeResponse(502))
+    task_id = _first_task_id(c)
+    r = c.post(f"/tasks/{task_id}/telegram")
+    assert r.status_code == 200 and r.text == "❌ Send failed: HTTP 502"
+
+
+def test_s1_send_timeout_shows_timeout_reason(app, monkeypatch):
+    web_app, c = app
+    _login(c)
+    import httpx
+    _mock_post(monkeypatch, raises=httpx.TimeoutException("timed out"))
+    task_id = _first_task_id(c)
+    r = c.post(f"/tasks/{task_id}/telegram")
+    assert r.status_code == 200 and r.text == "❌ Send failed: timeout"
+
+
+def test_s1_unknown_task_not_found(app):
+    _, c = app
+    _login(c)
+    r = c.post("/tasks/999999/telegram")
+    assert r.status_code == 200 and r.text == "❌ Task not found"
+
+
+def test_s1_unauthenticated_gets_401(monkeypatch):
+    web_app, c = _fresh(monkeypatch, TELEGRAM_BOT_TOKEN="t", TELEGRAM_CHAT_ID="c")
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    r = c.post("/tasks/1/telegram")
+    assert r.status_code == 401
+    assert calls == []

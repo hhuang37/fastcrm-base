@@ -31,6 +31,7 @@ from starlette.responses import JSONResponse
 import db
 from web.layout import page, LAYOUT_CSS, THEME_INIT_JS
 from web import views, ai
+from web import notify
 from web.landing import landing_page
 from web.developer import developer_page
 from web import account_auth, google_auth, access
@@ -258,6 +259,25 @@ def post(session, deal_id: int, to: str = "", subject: str = "", body: str = "")
         return Response("Unauthorized", status_code=401)
     db.log_email("deal", deal_id, to, subject, body)
     return _frag(session, deal_id)
+
+
+@rt("/tasks/{task_id}/telegram")
+def post(session, task_id: int):
+    t = db.one(
+        """SELECT t.*, u.name owner, o.name org
+           FROM tasks t
+           LEFT JOIN users u ON u.id=t.assignee_id
+           LEFT JOIN deals d ON t.ref_type='deal' AND d.id=t.ref_id
+           LEFT JOIN organizations o ON o.id=d.org_id
+           WHERE t.id=?""", (task_id,))
+    if not t:
+        return Response("❌ Task not found", status_code=200)
+    if not notify.telegram_configured():
+        return Response("⚠️ Telegram not configured", status_code=200)
+    reason = notify.send_telegram(notify.format_task_message(t))
+    if reason:
+        return Response(f"❌ Send failed: {reason}", status_code=200)
+    return Response("✅ Sent", status_code=200)
 
 
 @rt("/tasks/{task_id}/status")

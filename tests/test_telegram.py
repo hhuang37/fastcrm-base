@@ -93,7 +93,108 @@ def _clear_task_optional_fields():
         conn.execute("UPDATE tasks SET due_date=NULL, assignee_id=NULL")
 
 
-# ---------- S1: manual send from the task list -------------------------------
+def _seed_deal_with_task(title="Call Example Org", due="2026-01-05", owner=True):
+    """Insert org + deal + task; return (deal_id, task_id)."""
+    import db
+    with db.cursor() as conn:
+        conn.execute("INSERT INTO users(name,email) VALUES(?,?)", ("Owner User", "owner@example.com"))
+        uid = conn.execute("SELECT id FROM users ORDER BY id LIMIT 1").fetchone()[0]
+        conn.execute("INSERT INTO organizations(name,created) VALUES(?,datetime('now'))", ("Example Org",))
+        org_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute("INSERT INTO deals(org_id,owner_id,stage,deal_value,created) VALUES(?,?,?,0,datetime('now'))",
+                     (org_id, uid if owner else None, "Qualification"))
+        deal_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    db.add_task("deal", deal_id, title, "High", due)
+    task_id = db.one("SELECT id FROM tasks WHERE ref_type='deal' AND ref_id=? ORDER BY id LIMIT 1", (deal_id,))["id"]
+    return deal_id, task_id
+
+
+# ---------- S2: automatic status-change push ---------------------------------
+
+def test_s2_status_change_sends_exact_message(app, sync_notify, monkeypatch):
+    web_app, c = app
+    _login(c)
+    deal_id, task_id = _seed_deal_with_task()
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    r = c.post(f"/tasks/{task_id}/status", data={"status": "In Progress"})
+    assert r.status_code == 200
+    assert len(calls) == 1
+    text = calls[0][1]["data"]["text"]
+    lines = text.splitlines()
+    assert len(lines) == 5
+    assert lines[0] == "[FastCRM] #status_update"
+    assert lines[1] == "🔄 Call Example Org"
+    assert lines[2] == "Todo → In Progress"
+    assert lines[3] == "Deal: Example Org"
+    assert lines[4] == "Owner: Owner User"
+
+
+def test_s2_emoji_mapping(app, sync_notify, monkeypatch):
+    web_app, c = app
+    _login(c)
+    _, task_id = _seed_deal_with_task()
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    c.post(f"/tasks/{task_id}/status", data={"status": "Done"})
+    assert calls[0][1]["data"]["text"].splitlines()[1].startswith("✅")
+    c.post(f"/tasks/{task_id}/status", data={"status": "Backlog"})
+    assert calls[1][1]["data"]["text"].splitlines()[1].startswith("📋")
+    c.post(f"/tasks/{task_id}/status", data={"status": "Canceled"})
+    assert calls[2][1]["data"]["text"].splitlines()[1].startswith("❌")
+
+
+def test_s2_same_status_sends_nothing(app, sync_notify, monkeypatch):
+    web_app, c = app
+    _login(c)
+    _, task_id = _seed_deal_with_task()
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    r = c.post(f"/tasks/{task_id}/status", data={"status": "Todo"})
+    assert r.status_code == 200
+    assert calls == []
+
+
+def test_s2_invalid_status_sends_nothing_and_saves_nothing(app, sync_notify, monkeypatch):
+    web_app, c = app
+    _login(c)
+    _, task_id = _seed_deal_with_task()
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    c.post(f"/tasks/{task_id}/status", data={"status": "Nonsense"})
+    import db
+    assert db.one("SELECT status FROM tasks WHERE id=?", (task_id,))["status"] == "Todo"
+    assert calls == []
+
+
+def test_s2_unconfigured_still_changes_status_no_thread_no_request(monkeypatch, sync_notify):
+    web_app, c = _fresh(monkeypatch)
+    _login(c)
+    _, task_id = _seed_deal_with_task()
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    from web import notify
+    started = []
+    monkeypatch.setattr(notify, "_notify_bg", lambda fn: started.append(fn))
+    r = c.post(f"/tasks/{task_id}/status", data={"status": "Done"})
+    assert r.status_code == 200
+    import db
+    assert db.one("SELECT status FROM tasks WHERE id=?", (task_id,))["status"] == "Done"
+    assert calls == [] and started == []
+
+
+def test_s2_failed_send_does_not_affect_saved_status(app, sync_notify, monkeypatch):
+    web_app, c = app
+    _login(c)
+    _, task_id = _seed_deal_with_task()
+    _mock_post(monkeypatch, response=_FakeResponse(500))
+    r = c.post(f"/tasks/{task_id}/status", data={"status": "Done"})
+    assert r.status_code == 200
+    import db
+    assert db.one("SELECT status FROM tasks WHERE id=?", (task_id,))["status"] == "Done"
+
+
+def test_s2_unauthenticated_401_status_unchanged_nothing_sent(monkeypatch):
+    web_app, c = _fresh(monkeypatch, TELEGRAM_BOT_TOKEN="t", TELEGRAM_CHAT_ID="c")
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    r = c.post("/tasks/1/status", data={"status": "Done"})
+    assert r.status_code == 401
+    assert calls == []
 
 def test_s1_tasks_page_has_notify_column_and_button(app):
     _, c = app

@@ -99,13 +99,6 @@ def format_new_task(task: dict) -> str:
     ])
 
 
-def push_task_message(task: dict) -> None:
-    """Background-push any formatted message via ``send_telegram``."""
-    if not telegram_configured():
-        return
-    text = task["message"] if "message" in task else str(task)
-    _notify_bg(lambda: _deliver(text))
-
 
 def _deliver(text: str) -> None:
     reason = send_telegram(text)

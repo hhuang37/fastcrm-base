@@ -247,9 +247,21 @@ def post(session, deal_id: int, body: str = ""):
 
 
 @rt("/deals/{deal_id}/task")
-def post(session, deal_id: int, title: str = "", priority: str = "Medium"):
+def post(session, deal_id: int, title: str = "", priority: str = "Medium", due_date: str = ""):
     if title.strip():
-        db.add_task("deal", deal_id, title.strip(), priority)
+        owner_id = db.one("SELECT owner_id FROM deals WHERE id=?", (deal_id,))
+        new_id = db.add_task("deal", deal_id, title.strip(), priority,
+                             due_date.strip() or None,
+                             owner_id["owner_id"] if owner_id else None)
+        t = db.one(
+            """SELECT t.*, u.name owner, o.name org
+               FROM tasks t
+               LEFT JOIN users u ON u.id=t.assignee_id
+               LEFT JOIN deals d ON t.ref_type='deal' AND d.id=t.ref_id
+               LEFT JOIN organizations o ON o.id=d.org_id
+               WHERE t.id=?""", (new_id,))
+        if t:
+            notify.notify_new_task(t)
     return _frag(session, deal_id)
 
 

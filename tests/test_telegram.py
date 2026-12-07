@@ -289,3 +289,108 @@ def test_s1_unauthenticated_gets_401(monkeypatch):
     r = c.post("/tasks/1/telegram")
     assert r.status_code == 401
     assert calls == []
+
+# ---------- S3: new-task push with due date and owner -------------------------
+
+def test_s3_deal_page_form_has_date_input(app):
+    _, c = app
+    _login(c)
+    deal_id, _ = _seed_deal_with_task()
+    page = c.get(f"/deals/{deal_id}")
+    assert page.status_code == 200
+    assert 'type="date"' in page.text and 'name="due_date"' in page.text
+
+
+def test_s3_new_task_sends_exact_message(app, sync_notify, monkeypatch):
+    web_app, c = app
+    _login(c)
+    deal_id, _ = _seed_deal_with_task()
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    r = c.post(f"/deals/{deal_id}/task",
+               data={"title": "Send proposal", "priority": "High", "due_date": "2026-02-10"})
+    assert r.status_code == 200
+    assert len(calls) == 1
+    text = calls[0][1]["data"]["text"]
+    lines = text.splitlines()
+    assert len(lines) == 5
+    assert lines[0] == "[FastCRM] #new_task"
+    assert lines[1] == "🆕 Send proposal"
+    assert lines[2] == "Priority: High · Due: 2026-02-10"
+    assert lines[3] == "Deal: Example Org"
+    assert lines[4] == "Owner: Owner User"
+
+
+def test_s3_invalid_due_date_saved_empty_shown_as_dash(app, sync_notify, monkeypatch):
+    web_app, c = app
+    _login(c)
+    deal_id, _ = _seed_deal_with_task()
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    c.post(f"/deals/{deal_id}/task", data={"title": "Bad date", "due_date": "not-a-date"})
+    import db
+    row = db.one("SELECT due_date FROM tasks WHERE title='Bad date'")
+    assert row["due_date"] is None
+    assert calls[0][1]["data"]["text"].splitlines()[2] == "Priority: Medium · Due: —"
+    c.post(f"/deals/{deal_id}/task", data={"title": "Blank date", "due_date": ""})
+    row = db.one("SELECT due_date FROM tasks WHERE title='Blank date'")
+    assert row["due_date"] is None
+
+
+def test_s3_owner_is_deal_owner_with_fallback(app, sync_notify, monkeypatch):
+    web_app, c = app
+    _login(c)
+    deal_id, _ = _seed_deal_with_task(owner=False)
+    with __import__("db").cursor() as conn:
+        conn.execute("INSERT INTO users(name,email) VALUES(?,?)", ("First User", "first@example.com"))
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    c.post(f"/deals/{deal_id}/task", data={"title": "Ownerless deal task"})
+    import db
+    row = db.one("""SELECT t.assignee_id, u.name owner FROM tasks t
+                    LEFT JOIN users u ON u.id=t.assignee_id WHERE t.title='Ownerless deal task'""")
+    assert row["owner"] == "First User"
+    assert calls[0][1]["data"]["text"].splitlines()[4] == "Owner: First User"
+
+
+def test_s3_failed_send_still_creates_task(app, sync_notify, monkeypatch):
+    web_app, c = app
+    _login(c)
+    deal_id, _ = _seed_deal_with_task()
+    _mock_post(monkeypatch, response=_FakeResponse(500))
+    r = c.post(f"/deals/{deal_id}/task", data={"title": "Created anyway"})
+    assert r.status_code == 200
+    import db
+    assert db.one("SELECT id FROM tasks WHERE title='Created anyway'")
+
+
+def test_s3_unconfigured_still_creates_task_no_request(monkeypatch, sync_notify):
+    web_app, c = _fresh(monkeypatch)
+    _login(c)
+    deal_id, _ = _seed_deal_with_task()
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    from web import notify
+    started = []
+    monkeypatch.setattr(notify, "_notify_bg", lambda fn: started.append(fn))
+    r = c.post(f"/deals/{deal_id}/task", data={"title": "No telegram task"})
+    assert r.status_code == 200
+    import db
+    assert db.one("SELECT id FROM tasks WHERE title='No telegram task'")
+    assert calls == [] and started == []
+
+
+def test_s3_blank_title_creates_nothing_sends_nothing(app, sync_notify, monkeypatch):
+    web_app, c = app
+    _login(c)
+    deal_id, _ = _seed_deal_with_task()
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    before = __import__("db").one("SELECT COUNT(*) n FROM tasks")["n"]
+    r = c.post(f"/deals/{deal_id}/task", data={"title": "   "})
+    assert r.status_code == 200
+    after = __import__("db").one("SELECT COUNT(*) n FROM tasks")["n"]
+    assert before == after and calls == []
+
+
+def test_s3_unauthenticated_401(monkeypatch):
+    web_app, c = _fresh(monkeypatch, TELEGRAM_BOT_TOKEN="t", TELEGRAM_CHAT_ID="c")
+    calls = _mock_post(monkeypatch, response=_FakeResponse(200))
+    r = c.post("/deals/1/task", data={"title": "Nope"})
+    assert r.status_code == 401
+    assert calls == []

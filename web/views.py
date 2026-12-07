@@ -214,6 +214,7 @@ def deal_main(deal_id: int):
                      Tbody(*task_rows or [Tr(Td("No tasks yet.", colspan="4"))]), cls="tbl")
     add_task = Form(Input(name="title", placeholder="New task…", required=True, style="flex:1;"),
                     Select(*[Option(p, value=p) for p in db.TASK_PRIORITIES], name="priority"),
+                    Input(type="date", name="due_date", title="Due date"),
                     Button("Add", cls="btn sm primary", type="submit"),
                     **{"hx-post": f"/deals/{deal_id}/task", "hx-target": "#deal-main", "hx-swap": "innerHTML"},
                     cls="inline-form", style="margin-top:10px;")

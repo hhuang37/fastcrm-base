@@ -70,6 +70,10 @@ def send_telegram(text: str) -> tuple[bool, str]:
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
     if not token or not chat_id:
         return False, "not configured"
+    # httpx logs request URLs at INFO — that would expose the token.
+    httpx_logger = logging.getLogger("httpx")
+    old_level = httpx_logger.level
+    httpx_logger.setLevel(logging.WARNING)
     try:
         r = httpx.post(_SEND_URL.format(token=token),
                        data={"chat_id": chat_id, "text": text},
@@ -78,6 +82,8 @@ def send_telegram(text: str) -> tuple[bool, str]:
         return False, "timeout"
     except httpx.HTTPError:
         return False, "network error"
+    finally:
+        httpx_logger.setLevel(old_level)
     if r.status_code != 200:
         return False, f"HTTP {r.status_code}"
     return True, ""

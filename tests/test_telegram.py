@@ -369,3 +369,24 @@ def test_new_task_blank_title_creates_and_sends_nothing(app, monkeypatch):
 def test_new_task_requires_auth(monkeypatch):
     _, c = _fresh(monkeypatch, TELEGRAM_BOT_TOKEN="t", TELEGRAM_CHAT_ID="1")
     assert c.post("/deals/1/task", data={"title": "x"}).status_code == 401
+
+
+def test_manual_send_token_not_in_logs(app, monkeypatch, caplog):
+    """httpx logs request URLs at INFO; send_telegram must suppress that
+    window so the bot token never reaches the logs."""
+    import logging as _logging
+    web_app, c = app
+    import web.notify as notify
+
+    def post_like_httpx(url, **kwargs):
+        _logging.getLogger("httpx").info("HTTP Request: POST %s HTTP/1.1 200 OK", url)
+        return FakeResponse(200)
+
+    monkeypatch.setattr(notify.httpx, "post", post_like_httpx)
+    tid = _first_task_id(web_app)
+    with caplog.at_level(_logging.INFO, logger="httpx"):
+        r = c.post(f"/tasks/{tid}/telegram")
+    assert r.status_code == 200 and "✅ Sent" in r.text
+    assert "test-token" not in caplog.text
+    # the logger level is restored afterwards
+    assert _logging.getLogger("httpx").level in (_logging.NOTSET, _logging.INFO)

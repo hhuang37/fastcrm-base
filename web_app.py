@@ -30,7 +30,7 @@ from starlette.responses import JSONResponse
 
 import db
 from web.layout import page, LAYOUT_CSS, THEME_INIT_JS
-from web import views, ai
+from web import views, ai, notify
 from web.landing import landing_page
 from web.developer import developer_page
 from web import account_auth, google_auth, access
@@ -258,6 +258,30 @@ def post(session, deal_id: int, to: str = "", subject: str = "", body: str = "")
         return Response("Unauthorized", status_code=401)
     db.log_email("deal", deal_id, to, subject, body)
     return _frag(session, deal_id)
+
+
+def _task_row(task_id: int) -> dict | None:
+    return db.one(
+        """SELECT t.id, t.title, t.status, t.priority, t.due_date, t.ref_type, t.ref_id,
+                  u.name owner, o.name org
+           FROM tasks t
+           LEFT JOIN users u ON u.id=t.assignee_id
+           LEFT JOIN deals d ON t.ref_type='deal' AND d.id=t.ref_id
+           LEFT JOIN organizations o ON o.id=d.org_id
+           WHERE t.id=?""", (task_id,))
+
+
+@rt("/tasks/{task_id}/telegram")
+def post(session, task_id: int):
+    t = _task_row(task_id)
+    if not t:
+        return Span("❌ Task not found", style="color:var(--text-mute);font-size:12px;")
+    if not notify.telegram_configured():
+        return Span("⚠️ Telegram not configured", style="color:var(--text-mute);font-size:12px;")
+    ok, reason = notify.send_telegram(notify.format_task_message(t))
+    if not ok:
+        return Span(f"❌ Send failed: {reason}", style="color:var(--text-mute);font-size:12px;")
+    return Span("✅ Sent", style="color:var(--text-mute);font-size:12px;")
 
 
 @rt("/tasks/{task_id}/status")

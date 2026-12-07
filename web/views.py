@@ -432,13 +432,16 @@ def tasks_list(status: str = "Open"):
             {clause} ORDER BY (t.status IN ('Done','Canceled')), t.due_date LIMIT 200""",
         params)
     tbl = Table(
-        Thead(Tr(Th("Task"), Th("Deal"), Th("Priority"), Th("Status"), Th("Due"), Th("Owner"))),
+        Thead(Tr(Th("Task"), Th("Deal"), Th("Priority"), Th("Status"), Th("Due"), Th("Owner"), Th("Notify"))),
         Tbody(*[Tr(
             Td(t["title"]),
             Td(A(t["org"], href=f"/deals/{t['deal_id']}") if t["deal_id"] else "—"),
             Td(_pill(t["priority"])), Td(_pill(t["status"])),
             Td(t["due_date"] or "—"), Td(t["owner"] or "—"),
-        ) for t in tasks] or [Tr(Td("No tasks.", colspan="6"))]), cls="tbl")
+            Td(Button("Send to Telegram", cls="btn sm",
+                      **{"hx-post": f"/tasks/{t['id']}/telegram", "hx-target": "this",
+                         "hx-swap": "outerHTML"})),
+        ) for t in tasks] or [Tr(Td("No tasks.", colspan="7"))]), cls="tbl")
     return _title("Tasks", f"{len(tasks)} shown"), seg, Div(tbl, cls="card")
 
 

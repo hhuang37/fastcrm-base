@@ -112,6 +112,24 @@ def test_demo_defaults_unchanged(monkeypatch):
     assert c.post("/api/v1/admin/backup").status_code == 404
 
 
+def test_theme_toggle_is_offered_and_remembered(monkeypatch):
+    _, c = _fresh(monkeypatch)
+    login_html = c.get("/login").text
+    assert "crmTheme" in login_html          # stored choice applies on the login page
+
+    r = c.post("/login", data={"email": "admin@fastcrm.example", "password": "FastCRM2026$"})
+    assert r.status_code == 303
+
+    html = c.get("/").text
+    assert 'id="theme-toggle"' in html       # toggle lives in the top bar
+    assert "toggleTheme()" in html
+    assert "localStorage.setItem('crmTheme'" in html
+    assert '[data-theme="dark"]' in html     # dark palette is shipped
+
+    for path in ("/deals", "/leads", "/tasks", "/contacts", "/organizations", "/ai"):
+        assert 'id="theme-toggle"' in c.get(path).text
+
+
 def test_seed_refuses_without_demo(monkeypatch):
     _fresh(monkeypatch, DEMO_MODE="false")
     import seed

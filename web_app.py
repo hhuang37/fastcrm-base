@@ -29,8 +29,8 @@ from starlette.responses import StreamingResponse, Response
 from starlette.responses import JSONResponse
 
 import db
-from web.layout import page, LAYOUT_CSS
-from web import views, ai
+from web.layout import page, LAYOUT_CSS, THEME_INIT_JS
+from web import views, ai, notify
 from web.landing import landing_page
 from web.developer import developer_page
 from web import account_auth, google_auth, access
@@ -122,7 +122,7 @@ byok.register(
 
 
 def _login_card(error: str = "", email: str = ""):
-    return Title("FastCRM — Sign in"), Style(LAYOUT_CSS), Div(
+    return Script(THEME_INIT_JS), Title("FastCRM — Sign in"), Style(LAYOUT_CSS), Div(
         Form(
             H1("FastCRM"),
             P("Sign in to your sales cockpit"),
@@ -246,9 +246,13 @@ def post(session, deal_id: int, body: str = ""):
 
 
 @rt("/deals/{deal_id}/task")
-def post(session, deal_id: int, title: str = "", priority: str = "Medium"):
+def post(session, deal_id: int, title: str = "", priority: str = "Medium", due_date: str = ""):
     if title.strip():
-        db.add_task("deal", deal_id, title.strip(), priority)
+        tid = db.add_task("deal", deal_id, title.strip(), priority, due_date or None)
+        if tid:
+            row = _task_row(tid)
+            if row:
+                notify.push_new_task(row)
     return _frag(session, deal_id)
 
 
@@ -260,10 +264,39 @@ def post(session, deal_id: int, to: str = "", subject: str = "", body: str = "")
     return _frag(session, deal_id)
 
 
+def _task_row(task_id: int) -> dict | None:
+    return db.one(
+        """SELECT t.id, t.title, t.status, t.priority, t.due_date, t.ref_type, t.ref_id,
+                  u.name owner, o.name org
+           FROM tasks t
+           LEFT JOIN users u ON u.id=t.assignee_id
+           LEFT JOIN deals d ON t.ref_type='deal' AND d.id=t.ref_id
+           LEFT JOIN organizations o ON o.id=d.org_id
+           WHERE t.id=?""", (task_id,))
+
+
+@rt("/tasks/{task_id}/telegram")
+def post(session, task_id: int):
+    t = _task_row(task_id)
+    if not t:
+        return Span("❌ Task not found", style="color:var(--text-mute);font-size:12px;")
+    if not notify.telegram_configured():
+        return Span("⚠️ Telegram not configured", style="color:var(--text-mute);font-size:12px;")
+    ok, reason = notify.send_telegram(notify.format_task_message(t))
+    if not ok:
+        return Span(f"❌ Send failed: {reason}", style="color:var(--text-mute);font-size:12px;")
+    return Span("✅ Sent", style="color:var(--text-mute);font-size:12px;")
+
+
 @rt("/tasks/{task_id}/status")
 def post(session, task_id: int, status: str = ""):
-    t = db.one("SELECT ref_type, ref_id FROM tasks WHERE id=?", (task_id,))
+    t = db.one("SELECT ref_type, ref_id, status FROM tasks WHERE id=?", (task_id,))
+    old_status = t["status"] if t else None
     db.set_task_status(task_id, status)
+    if t and status in db.TASK_STATUSES and status != old_status:
+        row = _task_row(task_id)
+        if row:
+            notify.push_status_change(row, old_status, status)
     if t and t["ref_type"] == "deal":
         return _frag(session, t["ref_id"])
     return Response("ok")
